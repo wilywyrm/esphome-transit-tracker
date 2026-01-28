@@ -336,14 +336,18 @@ void HOT TransitTracker::draw_realtime_icon_(int bottom_right_x, int bottom_righ
 
 void TransitTracker::draw_trip(
     const Trip &trip, int y_offset, int font_height, unsigned long uptime, uint rtc_now,
-    bool no_draw, int *headsign_overflow_out, int scroll_cycle_duration
+    bool no_draw, int *headsign_overflow_out, int scroll_cycle_duration, int fixed_route_width
 ) {
     if (!no_draw) {
       this->display_->print(0, y_offset, this->font_, trip.route_color, display::TextAlign::TOP_LEFT, trip.route_name.c_str());
     }
 
     int route_width, _;
-    this->font_->measure(trip.route_name.c_str(), &route_width, &_, &_, &_);
+    if (fixed_route_width > 0) {
+      route_width = fixed_route_width;
+    } else {
+      this->font_->measure(trip.route_name.c_str(), &route_width, &_, &_, &_);
+    }
 
     auto time_display = this->localization_.fmt_duration_from_now(
       this->display_departure_times_ ? trip.departure_time : trip.arrival_time,
@@ -362,6 +366,7 @@ void TransitTracker::draw_trip(
     }
 
     if (trip.is_realtime) {
+    int headsign_clipping_start = route_width + 2;
       headsign_clipping_end -= 8;
 
       if(!no_draw) {
@@ -468,12 +473,20 @@ void HOT TransitTracker::draw_schedule() {
   unsigned long uptime = millis();
   uint rtc_now = this->rtc_->now().timestamp;
 
+  // Calculate maximum route name width for consistent column alignment
+  int max_route_width = 0;
+  for (const Trip &trip : *active_trips) {
+    int width, _;
+    this->font_->measure(trip.route_name.c_str(), &width, &_, &_, &_);
+    max_route_width = max(max_route_width, width);
+  }
+
   int scroll_cycle_duration = 0;
   if (this->scroll_headsigns_) {
     int largest_headsign_overflow = 0;
     for (const Trip &trip : *active_trips) {
       int headsign_overflow;
-      this->draw_trip(trip, 0, nominal_font_height, uptime, rtc_now, true, &headsign_overflow);
+      this->draw_trip(trip, 0, nominal_font_height, uptime, rtc_now, true, &headsign_overflow, 0, max_route_width);
       largest_headsign_overflow = max(largest_headsign_overflow, headsign_overflow);
     }
 
@@ -484,10 +497,11 @@ void HOT TransitTracker::draw_schedule() {
   }
 
   int max_trips_height = (this->limit_ * this->font_->get_ascender()) + ((this->limit_ - 1) * this->font_->get_descender());
-  int y_offset = (this->display_->get_height() % max_trips_height) / 2;
+  // Fix centering calculation: use subtraction instead of modulo
+  int y_offset = max(0, (this->display_->get_height() - max_trips_height) / 2);
 
-    this->draw_trip(trip, y_offset, nominal_font_height, uptime, rtc_now, false, nullptr, scroll_cycle_duration);
   for (const Trip &trip : *active_trips) {
+    this->draw_trip(trip, y_offset, nominal_font_height, uptime, rtc_now, false, nullptr, scroll_cycle_duration, max_route_width);
     y_offset += nominal_font_height;
   }
 }
