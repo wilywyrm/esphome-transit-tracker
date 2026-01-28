@@ -24,28 +24,28 @@ void TransitTracker::setup() {
   this->connect_ws_();
 
   this->set_interval("check_stale_trips", 10000, [this]() {
-    if (this->ws_client_.available() && !this->schedule_state_.trips.empty()) {
-      bool has_stale_trips = false;
+    if (this->ws_client_.available()) {
+      auto active_trips = this->schedule_state_.get_active_buffer();
+      
+      if (!active_trips->empty()) {
+        bool has_stale_trips = false;
 
-      this->schedule_state_.mutex.lock();
-
-      auto now = this->rtc_->now();
-      if (now.is_valid()) {
-        for (auto &trip : this->schedule_state_.trips) {
-          if (now.timestamp - trip.departure_time > 60) {
-            has_stale_trips = true;
-            break;
+        auto now = this->rtc_->now();
+        if (now.is_valid()) {
+          for (auto &trip : *active_trips) {
+            if (now.timestamp - trip.departure_time > 60) {
+              has_stale_trips = true;
+              break;
+            }
           }
         }
-      }
 
-      this->schedule_state_.mutex.unlock();
-
-      if (has_stale_trips) {
-        ESP_LOGD(TAG, "Stale trips detected, reconnecting");
-        ESP_LOGD(TAG, "  Current RTC time: %d", now.timestamp);
-        ESP_LOGD(TAG, "  Last heartbeat: %d", this->last_heartbeat_);
-        this->reconnect();
+        if (has_stale_trips) {
+          ESP_LOGD(TAG, "Stale trips detected, reconnecting");
+          ESP_LOGD(TAG, "  Current RTC time: %d", now.timestamp);
+          ESP_LOGD(TAG, "  Last heartbeat: %d", this->last_heartbeat_);
+          this->reconnect();
+        }
       }
     }
   });
@@ -105,9 +105,8 @@ void TransitTracker::on_ws_message_(websockets::WebsocketsMessage message) {
 
     ESP_LOGD(TAG, "Received schedule update");
 
-    this->schedule_state_.mutex.lock();
-
-    this->schedule_state_.trips.clear();
+    auto staging_buffer = this->schedule_state_.get_staging_buffer();
+    staging_buffer->clear();
 
     auto data = root["data"].as<JsonObject>();
 
@@ -134,7 +133,7 @@ void TransitTracker::on_ws_message_(websockets::WebsocketsMessage message) {
         route_color = Color(std::stoul(trip["routeColor"].as<std::string>(), nullptr, 16));
       }
 
-      this->schedule_state_.trips.push_back({
+      staging_buffer->push_back({
         .route_id = route_id,
         .route_name = route_name,
         .route_color = route_color,
@@ -145,7 +144,8 @@ void TransitTracker::on_ws_message_(websockets::WebsocketsMessage message) {
       });
     }
 
-    this->schedule_state_.mutex.unlock();
+    // this is the only synchronization point
+    this->schedule_state_.swap_buffers();
 
     return true;
   });
@@ -451,7 +451,10 @@ void HOT TransitTracker::draw_schedule() {
     return;
   }
 
-  if (this->schedule_state_.trips.empty()) {
+  // Use active buffer for reading
+  auto active_trips = this->schedule_state_.get_active_buffer();
+
+  if (active_trips->empty()) {
     auto message = "No upcoming arrivals";
     if (this->display_departure_times_) {
       message = "No upcoming departures";
@@ -461,8 +464,6 @@ void HOT TransitTracker::draw_schedule() {
     return;
   }
 
-  this->schedule_state_.mutex.lock();
-
   int nominal_font_height = this->font_->get_ascender() + this->font_->get_descender();
   unsigned long uptime = millis();
   uint rtc_now = this->rtc_->now().timestamp;
@@ -470,7 +471,7 @@ void HOT TransitTracker::draw_schedule() {
   int scroll_cycle_duration = 0;
   if (this->scroll_headsigns_) {
     int largest_headsign_overflow = 0;
-    for (const Trip &trip : this->schedule_state_.trips) {
+    for (const Trip &trip : *active_trips) {
       int headsign_overflow;
       this->draw_trip(trip, 0, nominal_font_height, uptime, rtc_now, true, &headsign_overflow);
       largest_headsign_overflow = max(largest_headsign_overflow, headsign_overflow);
@@ -485,12 +486,10 @@ void HOT TransitTracker::draw_schedule() {
   int max_trips_height = (this->limit_ * this->font_->get_ascender()) + ((this->limit_ - 1) * this->font_->get_descender());
   int y_offset = (this->display_->get_height() % max_trips_height) / 2;
 
-  for (const Trip &trip : this->schedule_state_.trips) {
     this->draw_trip(trip, y_offset, nominal_font_height, uptime, rtc_now, false, nullptr, scroll_cycle_duration);
+  for (const Trip &trip : *active_trips) {
     y_offset += nominal_font_height;
   }
-
-  this->schedule_state_.mutex.unlock();
 }
 
 }  // namespace transit_tracker
