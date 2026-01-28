@@ -34,6 +34,10 @@ CONF_DEFAULT_ROUTE_COLOR = "default_route_color"
 CONF_TIME_DISPLAY = "time_display"
 CONF_LIST_MODE = "list_mode"
 CONF_SCROLL_HEADSIGNS = "scroll_headsigns"
+CONF_SHOW_ABSOLUTE_ETA = "show_absolute_eta"
+CONF_ETA_FORMAT = "eta_format"
+CONF_RELATIVE_ETA_DURATION_MS = "relative_eta_duration_ms"
+CONF_ABSOLUTE_ETA_DURATION_MS = "absolute_eta_duration_ms"
 
 
 def validate_ws_url(value):
@@ -71,6 +75,10 @@ CONFIG_SCHEMA = cv.All(
                 "sequential", "nextPerRoute"
             ),
             cv.Optional(CONF_SCROLL_HEADSIGNS, default=False) : cv.boolean,
+            cv.Optional(CONF_SHOW_ABSOLUTE_ETA, default=False): cv.boolean,
+            cv.Optional(CONF_ETA_FORMAT, default="%l:%M"): cv.string,
+            cv.Optional(CONF_RELATIVE_ETA_DURATION_MS, default=8000): cv.positive_int,
+            cv.Optional(CONF_ABSOLUTE_ETA_DURATION_MS, default=8000): cv.positive_int,
             cv.Optional(CONF_STOPS, default=[]): cv.ensure_list(
                 cv.Schema(
                     {
@@ -132,11 +140,20 @@ async def to_code(config):
     cg.add(var.set_feed_code(config[CONF_FEED_CODE]))
     cg.add(var.set_schedule_string(_generate_schedule_string(config[CONF_STOPS])))
 
+    # Pass stop time offsets (in seconds) for unadjusting absolute times
+    for stop in config[CONF_STOPS]:
+        offset_seconds = int(stop['time_offset'].total_seconds)
+        cg.add(var.add_stop_time_offset(stop['stop_id'], offset_seconds))
+
     display_departure_times = config[CONF_TIME_DISPLAY] == "departure"
     cg.add(var.set_display_departure_times(display_departure_times))
 
     cg.add(var.set_list_mode(config[CONF_LIST_MODE]))
     cg.add(var.set_scroll_headsigns(config[CONF_SCROLL_HEADSIGNS]))
+    cg.add(var.set_show_absolute_eta(config[CONF_SHOW_ABSOLUTE_ETA]))
+    cg.add(var.set_eta_format(config[CONF_ETA_FORMAT]))
+    cg.add(var.set_relative_eta_duration_ms(config[CONF_RELATIVE_ETA_DURATION_MS]))
+    cg.add(var.set_absolute_eta_duration_ms(config[CONF_ABSOLUTE_ETA_DURATION_MS]))
 
     cg.add(var.set_limit(config[CONF_LIMIT]))
 
