@@ -133,13 +133,32 @@ void TransitTracker::on_ws_message_(websockets::WebsocketsMessage message) {
         route_color = Color(std::stoul(trip["routeColor"].as<std::string>(), nullptr, 16));
       }
 
+      // Extract adjusted times from server
+      time_t adjusted_arrival = trip["arrivalTime"].as<time_t>();
+      time_t adjusted_departure = trip["departureTime"].as<time_t>();
+      
+      // Extract stop_id and calculate unadjusted times
+      std::string stop_id = trip["stopId"].as<std::string>();
+      int offset_seconds = 0;
+      auto offset_it = this->stop_time_offsets_.find(stop_id);
+      if (offset_it != this->stop_time_offsets_.end()) {
+        offset_seconds = offset_it->second;
+      }
+      
+      // Reverse the offset: unadjusted_time = adjusted_time - offset
+      time_t unadjusted_arrival = adjusted_arrival - offset_seconds;
+      time_t unadjusted_departure = adjusted_departure - offset_seconds;
+
       staging_buffer->push_back({
         .route_id = route_id,
         .route_name = route_name,
         .route_color = route_color,
         .headsign = headsign,
-        .arrival_time = trip["arrivalTime"].as<time_t>(),
-        .departure_time = trip["departureTime"].as<time_t>(),
+        .stop_id = stop_id,
+        .arrival_time = adjusted_arrival,
+        .departure_time = adjusted_departure,
+        .unadjusted_arrival_time = unadjusted_arrival,
+        .unadjusted_departure_time = unadjusted_departure,
         .is_realtime = trip["isRealtime"].as<bool>(),
       });
     }
@@ -349,24 +368,76 @@ void TransitTracker::draw_trip(
       this->font_->measure(trip.route_name.c_str(), &route_width, &_, &_, &_);
     }
 
-    auto time_display = this->localization_.fmt_duration_from_now(
-      this->display_departure_times_ ? trip.departure_time : trip.arrival_time,
-      rtc_now
-    );
-
-    int time_width;
-    this->font_->measure(time_display.c_str(), &time_width, &_, &_, &_);
-
-    int headsign_clipping_start = route_width + 3;
-    int headsign_clipping_end = this->display_->get_width() - time_width - 2;
-
-    if (!no_draw) {
-      Color time_color = trip.is_realtime ? Color(0x20FF00) : Color(0xa7a7a7);
-      this->display_->print(this->display_->get_width() + 1, y_offset, this->font_, time_color, display::TextAlign::TOP_RIGHT, time_display.c_str());
+    // Determine which time display to show
+    bool show_absolute_time = false;
+    if (this->show_absolute_eta_) {
+      int cycle_duration = this->relative_eta_duration_ms_ + this->absolute_eta_duration_ms_;
+      unsigned long cycle_time = uptime % cycle_duration;
+      show_absolute_time = (cycle_time >= this->relative_eta_duration_ms_);
     }
 
-    if (trip.is_realtime) {
+    std::string time_display;
+    int time_width;
+    int time_left_edge;  // Actual leftmost pixel of the time display
+    
+    if (show_absolute_time) {
+      // Show absolute time (e.g., "3:47") with colon-aligned positioning
+      // Use UNADJUSTED times (original arrival/departure without time_offset applied)
+      time_display = this->localization_.fmt_absolute_time(
+        this->display_departure_times_ ? trip.unadjusted_departure_time : trip.unadjusted_arrival_time
+      );
+      
+      // Split at colon for alignment
+      size_t colon_pos = time_display.find(':');
+      std::string hour_part = time_display.substr(0, colon_pos);
+      std::string minute_part = time_display.substr(colon_pos);  // includes ":"
+      
+      // Measure using fixed reference ":00" to ensure consistent colon position across all trips
+      int minute_part_width;
+      this->font_->measure(":00", &minute_part_width, &_, &_, &_);
+      
+      int colon_x = this->display_->get_width() - minute_part_width - 1;
+      
+      int hour_part_width;
+      this->font_->measure(hour_part.c_str(), &hour_part_width, &_, &_, &_);
+      
+      // Calculate actual left edge of the time display
+      time_left_edge = colon_x - hour_part_width;
+      
+      if (!no_draw) {
+        Color time_color = trip.is_realtime ? Color(0x20FF00) : Color(0xa7a7a7);
+        // Draw hour part right-aligned to colon position
+        this->display_->print(colon_x, y_offset, this->font_, time_color, display::TextAlign::TOP_RIGHT, hour_part.c_str());
+        // Draw ":MM" part left-aligned from colon position
+        this->display_->print(colon_x, y_offset, this->font_, time_color, display::TextAlign::TOP_LEFT, minute_part.c_str());
+      }
+      
+      // Calculate total width for other uses
+      int actual_minute_width;
+      this->font_->measure(minute_part.c_str(), &actual_minute_width, &_, &_, &_);
+      time_width = hour_part_width + actual_minute_width;
+    } else {
+      // Show relative time (e.g., "5 min")
+      time_display = this->localization_.fmt_duration_from_now(
+        this->display_departure_times_ ? trip.departure_time : trip.arrival_time,
+        rtc_now
+      );
+      this->font_->measure(time_display.c_str(), &time_width, &_, &_, &_);
+      
+      // Right-aligned at display_width + 1, so left edge is:
+      time_left_edge = this->display_->get_width() + 1 - time_width;
+      
+      if (!no_draw) {
+        Color time_color = trip.is_realtime ? Color(0x20FF00) : Color(0xa7a7a7);
+        this->display_->print(this->display_->get_width() + 1, y_offset, this->font_, time_color, display::TextAlign::TOP_RIGHT, time_display.c_str());
+      }
+    }
+
     int headsign_clipping_start = route_width + 2;
+    int headsign_clipping_end = time_left_edge - 2;
+
+    // Realtime icon: ONLY show when displaying RELATIVE time
+    if (trip.is_realtime && !show_absolute_time) {
       headsign_clipping_end -= 8;
 
       if(!no_draw) {

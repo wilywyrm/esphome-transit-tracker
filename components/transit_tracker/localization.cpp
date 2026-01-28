@@ -48,5 +48,20 @@ std::string Localization::fmt_duration_from_now(time_t unix_timestamp, uint rtc_
   }
 }
 
+std::string Localization::fmt_absolute_time(time_t unix_timestamp) const {
+  ESPTime time = ESPTime::from_epoch_local(unix_timestamp);
+  char buffer[16];
+  time.strftime(buffer, sizeof(buffer), this->time_format_.c_str());
+  
+  std::string result(buffer);
+  
+  // Strip leading space from hour if present (e.g., " 3:47" -> "3:47")
+  if (result.length() > 0 && result[0] == ' ') {
+    result = result.substr(1);
+  }
+  
+  return result;
+}
+
 }
 }
