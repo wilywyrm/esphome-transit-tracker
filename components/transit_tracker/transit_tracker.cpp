@@ -336,7 +336,7 @@ void HOT TransitTracker::draw_realtime_icon_(int bottom_right_x, int bottom_righ
 
 void TransitTracker::draw_trip(
     const Trip &trip, int y_offset, int font_height, unsigned long uptime, uint rtc_now,
-    bool no_draw, int *headsign_overflow_out, int scroll_cycle_duration
+    bool no_draw, int *headsign_overflow_out, int scroll_cycle_duration, int longest_scroll_time
 ) {
     if (!no_draw) {
       this->display_->print(0, y_offset, this->font_, trip.route_color, display::TextAlign::TOP_LEFT, trip.route_name.c_str());
@@ -388,31 +388,46 @@ void TransitTracker::draw_trip(
 
     int scroll_offset = 0;
     if (headsign_overflow > 0 && scroll_cycle_duration > 0) {
-      /// Note: The scroll may jump if headsign_clipping_end changes (e.g. due to the width of the arrival time changing).
-      /// This is probably not a big deal, since the display makes sudden changes anyway (e.g. when routes are updated)
-      /// and this happens relatively infrequently.
-
-      int scroll_time = headsign_overflow * 1000 / scroll_speed;
+      // Calculate this route's individual scroll time based on the constant scroll speed
+      int this_scroll_time = headsign_overflow * 1000 / scroll_speed;
       int scroll_cycle_time = uptime % scroll_cycle_duration;
 
+      // Calculate scroll offset based on animation time
       // Scroll idle (left side - default)
       if(scroll_cycle_time < idle_time_left) {
-        // scroll_offset = 0; do nothing
-      } else if (scroll_cycle_time < idle_time_left + scroll_time) {
-        // Scrolling left
+        scroll_offset = 0;
+      } else if (scroll_cycle_time < idle_time_left + longest_scroll_time) {
+        // Scrolling phase (left to right)
         int time_since_scroll_start = scroll_cycle_time - idle_time_left;
-        scroll_offset = time_since_scroll_start * scroll_speed / 1000;
-      } else if (scroll_cycle_time < idle_time_left + scroll_time + idle_time_right) {
+        
+        if (time_since_scroll_start < this_scroll_time) {
+          // Still actively scrolling at constant speed
+          scroll_offset = time_since_scroll_start * scroll_speed / 1000;
+        } else {
+          // Reached the end, wait at max offset until longest route finishes
+          scroll_offset = headsign_overflow;
+        }
+      } else if (scroll_cycle_time < idle_time_left + longest_scroll_time + idle_time_right) {
         // Scroll idle (right side)
         scroll_offset = headsign_overflow;
-      } else if (scroll_cycle_time < idle_time_left + 2 * scroll_time + idle_time_right){
-        // Scrolling right
-        int time_since_scroll_start = scroll_cycle_time - (idle_time_left + scroll_time + idle_time_right);
-        scroll_offset = headsign_overflow - (time_since_scroll_start * scroll_speed / 1000);
+      } else if (scroll_cycle_time < idle_time_left + 2 * longest_scroll_time + idle_time_right){
+        // Scrolling phase (right to left)
+        int time_since_scroll_start = scroll_cycle_time - (idle_time_left + longest_scroll_time + idle_time_right);
+        
+        if (time_since_scroll_start < this_scroll_time) {
+          // Still actively scrolling at constant speed
+          scroll_offset = headsign_overflow - (time_since_scroll_start * scroll_speed / 1000);
+        } else {
+          // Reached the start, wait at offset 0 until longest route finishes
+          scroll_offset = 0;
+        }
       } else {
-        // Waiting for other headsigns to finish scrolling
-        // scroll_offset = 0; do nothing
+        // Waiting for cycle to complete
+        scroll_offset = 0;
       }
+      
+      // Clamp scroll_offset to valid range [0, headsign_overflow]
+      scroll_offset = max(0, min(scroll_offset, headsign_overflow));
     }
 
     this->display_->start_clipping(headsign_clipping_start, 0, headsign_clipping_end, this->display_->get_height());
@@ -468,16 +483,17 @@ void HOT TransitTracker::draw_schedule() {
   uint rtc_now = this->rtc_->now().timestamp;
 
   int scroll_cycle_duration = 0;
+  int longest_scroll_time = 0;
   if (this->scroll_headsigns_) {
     int largest_headsign_overflow = 0;
     for (const Trip &trip : this->schedule_state_.trips) {
       int headsign_overflow;
-      this->draw_trip(trip, 0, nominal_font_height, uptime, rtc_now, true, &headsign_overflow);
+      this->draw_trip(trip, 0, nominal_font_height, uptime, rtc_now, true, &headsign_overflow, 0, max_route_width);
       largest_headsign_overflow = max(largest_headsign_overflow, headsign_overflow);
     }
 
     if (largest_headsign_overflow > 0) {
-      int longest_scroll_time = largest_headsign_overflow * 1000 / scroll_speed;
+      longest_scroll_time = largest_headsign_overflow * 1000 / scroll_speed;
       scroll_cycle_duration = idle_time_left + idle_time_right + 2*longest_scroll_time;
     }
   }
@@ -486,7 +502,7 @@ void HOT TransitTracker::draw_schedule() {
   int y_offset = (this->display_->get_height() % max_trips_height) / 2;
 
   for (const Trip &trip : this->schedule_state_.trips) {
-    this->draw_trip(trip, y_offset, nominal_font_height, uptime, rtc_now, false, nullptr, scroll_cycle_duration);
+    this->draw_trip(trip, y_offset, nominal_font_height, uptime, rtc_now, false, nullptr, scroll_cycle_duration, longest_scroll_time);
     y_offset += nominal_font_height;
   }
 
